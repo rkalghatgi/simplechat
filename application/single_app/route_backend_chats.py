@@ -5040,8 +5040,17 @@ def _initialize_assistant_response_tracking(
     user_id,
     assistant_message_id=None,
     settings=None,
+    known_response_context=None,
 ):
-    """Create assistant response tracking state for both new and retry/edit flows."""
+    """Create assistant response tracking state for both new and retry/edit flows.
+
+    `known_response_context`, when given, is used in place of reading the user message
+    back from Cosmos. Pass `{'user_info': ..., 'thread_id': ..., 'previous_thread_id':
+    ...}` when the caller already holds those values in memory because this same request
+    just constructed (or just loaded, for a retry/edit) that exact message; the Cosmos
+    document cannot have changed between that write/read and this call, so re-reading it
+    here would only return the same values at the cost of another round trip.
+    """
     assistant_message_id = assistant_message_id or f"{conversation_id}_assistant_{int(time.time())}_{random.randint(1000,9999)}"
     thought_tracker = ThoughtTracker(
         conversation_id=conversation_id,
@@ -5051,12 +5060,15 @@ def _initialize_assistant_response_tracking(
         settings=settings,
     )
     assistant_thread_attempt = retry_thread_attempt if is_retry and retry_thread_attempt is not None else 1
-    response_message_context = _load_user_message_response_context(
-        conversation_id=conversation_id,
-        user_message_id=user_message_id,
-        fallback_thread_id=current_user_thread_id,
-        fallback_previous_thread_id=previous_thread_id,
-    )
+    if known_response_context is not None:
+        response_message_context = known_response_context
+    else:
+        response_message_context = _load_user_message_response_context(
+            conversation_id=conversation_id,
+            user_message_id=user_message_id,
+            fallback_thread_id=current_user_thread_id,
+            fallback_previous_thread_id=previous_thread_id,
+        )
     return assistant_message_id, thought_tracker, assistant_thread_attempt, response_message_context
 
 
@@ -25839,6 +25851,15 @@ def register_route_backend_chats(bp):
                     user_id=user_id,
                     assistant_message_id=attempt_record.get('assistant_message_id') if attempt_record else None,
                     settings=settings,
+                    # This request already holds the authoritative values above (either
+                    # just constructed and saved them, or just loaded them for a retry/
+                    # edit) -- skip the extra Cosmos round trip that would just read the
+                    # same message back.
+                    known_response_context={
+                        'user_info': user_metadata.get('user_info'),
+                        'thread_id': current_user_thread_id,
+                        'previous_thread_id': previous_thread_id,
+                    },
                 )
                 user_info_for_assistant = response_message_context.get('user_info')
                 user_thread_id = response_message_context.get('thread_id')
