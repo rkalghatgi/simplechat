@@ -2630,10 +2630,57 @@ def get_settings(use_cosmos=False, include_source=False):
         merged = normalize_loaded_settings(copy.deepcopy(settings_item))
         if merged != settings_item:
             try:
+                import re as _settings_diag_re
+                _sensitive_key_pattern = _settings_diag_re.compile(r'key|secret|password|connection', _settings_diag_re.IGNORECASE)
+                _diag_keys = set(merged.keys()) | set(settings_item.keys())
+                _diag_diffs = []
+                for _diag_key in _diag_keys:
+                    _merged_val = merged.get(_diag_key, '<<missing>>')
+                    _source_val = settings_item.get(_diag_key, '<<missing>>')
+                    if _merged_val != _source_val:
+                        if _sensitive_key_pattern.search(str(_diag_key)):
+                            _diag_diffs.append(f"{_diag_key} (types: {type(_merged_val).__name__} vs {type(_source_val).__name__})")
+                        else:
+                            _diag_diffs.append(
+                                f"{_diag_key}: {_merged_val!r} (type {type(_merged_val).__name__}) "
+                                f"vs {_source_val!r} (type {type(_source_val).__name__})"
+                            )
+                log_event(
+                    "[SETTINGS_DIAG] get_settings() normalization produced a diff from stored document",
+                    extra={
+                        "diff_count": len(_diag_diffs),
+                        "diffs": _diag_diffs[:20],
+                        "read_etag": settings_item.get("_etag"),
+                        "read_revision": settings_item.get("_settings_revision"),
+                    },
+                    level=logging.WARNING,
+                )
+            except Exception as _diag_error:
+                log_event(
+                    "[SETTINGS_DIAG] Failed to compute settings diff",
+                    extra={"error": str(_diag_error)},
+                    level=logging.WARNING,
+                )
+            try:
                 # Re-run migrations against the authoritative document, not the
                 # read snapshot. OCC retries preserve concurrent admin changes.
                 merged = store.write(normalize_loaded_settings)
+                log_event(
+                    "[SETTINGS_DIAG] store.write() returned without raising",
+                    extra={
+                        "write_etag": merged.get("_etag") if isinstance(merged, dict) else None,
+                        "write_revision": merged.get("_settings_revision") if isinstance(merged, dict) else None,
+                        "still_has_hide_app_title": isinstance(merged, dict) and "hide_app_title" in merged,
+                        "still_has_enable_mixed_source_manifest": isinstance(merged, dict) and "enable_mixed_source_manifest" in merged,
+                    },
+                    level=logging.WARNING,
+                )
             except (SettingsUnavailableError, SettingsConflictError) as error:
+                log_event(
+                    "[SETTINGS_DIAG] store.write() raised",
+                    extra={"error_type": type(error).__name__, "error": str(error)},
+                    level=logging.WARNING,
+                )
                 # Reads remain available during an outage; migrations are deferred,
                 # not reported as persisted or written via a second version source.
                 merged = normalize_loaded_settings(store.read(use_cosmos=True), include_terms_revision=False)

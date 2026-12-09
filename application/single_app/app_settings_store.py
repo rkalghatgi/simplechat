@@ -191,6 +191,23 @@ class AppSettingsStore:
                     }
                     candidate["id"] = SETTINGS_ID
                     candidate[SETTINGS_REVISION_FIELD] = int(current.get(SETTINGS_REVISION_FIELD, 0)) + 1
+                    if "hide_app_title" in candidate or "enable_mixed_source_manifest" in candidate:
+                        import logging as _settings_diag_logging
+                        import traceback as _settings_diag_traceback
+                        try:
+                            from functions_appinsights import log_event as _settings_diag_log_event
+                            _settings_diag_log_event(
+                                "[SETTINGS_DIAG] write candidate reintroduces a retired key",
+                                extra={
+                                    "transform": getattr(transform, "__qualname__", repr(transform)),
+                                    "has_hide_app_title": "hide_app_title" in candidate,
+                                    "has_enable_mixed_source_manifest": "enable_mixed_source_manifest" in candidate,
+                                    "stack": "".join(_settings_diag_traceback.format_stack()[-12:]),
+                                },
+                                level=_settings_diag_logging.WARNING,
+                            )
+                        except Exception:
+                            pass
                     validate_model_persona_settings_document(candidate)
                     if marker is not None:
                         # A guard may wait for another resource's fence. Recheck
