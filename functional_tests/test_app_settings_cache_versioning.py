@@ -41,7 +41,10 @@ def test_app_settings_cache_shared_version_contract():
 
     assert "APP_SETTINGS_SHARED_VERSION_CACHE" not in cache_content
     assert "APP_SETTINGS_CACHE = " not in cache_content
-    assert "store.write(normalize_loaded_settings)" in settings_content
+    # 1.0.117 throttles this self-heal write-back via write_if_due (AppSettingsStore),
+    # so repeated get_settings() calls stop re-attempting it on every read; the write
+    # itself still runs the same normalize_loaded_settings transform when it is due.
+    assert "store.write_if_due(normalize_loaded_settings)" in settings_content
     # 7c0ae4b61 widened the embedding write guard into guard_settings_write,
     # which still enters embedding_settings_write_guard before each write.
     compact_settings = " ".join(settings_content.split())

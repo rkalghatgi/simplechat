@@ -634,7 +634,10 @@ def test_enhanced_extraction_upgrade_migration_contract():
     assert_contains(settings, "legacy_enhanced_extraction = 'enable_enhanced_extraction' not in settings_item", "legacy toggle detection before merge")
     assert_contains(settings, "if legacy_enhanced_extraction and legacy_enhanced_extraction_mode in ('layout', 'auto'):", "migration condition")
     assert_contains(settings, "merged['enable_enhanced_extraction'] = True", "migration backfill")
-    assert_contains(settings, "merged = store.write(normalize_loaded_settings)", "migration conditionally persisted to Cosmos")
+    # 1.0.117 throttles this self-heal write-back via write_if_due (AppSettingsStore), so
+    # repeated get_settings() calls stop re-attempting it on every read; the write itself
+    # still runs the same normalize_loaded_settings transform when it is due.
+    assert_contains(settings, "write_result = store.write_if_due(normalize_loaded_settings)", "migration conditionally persisted to Cosmos")
 
     # The migration must run before the merge fills the key in with its False default.
     detection_index = settings.index("legacy_enhanced_extraction = 'enable_enhanced_extraction' not in settings_item")

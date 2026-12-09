@@ -3,6 +3,7 @@
 
 import copy
 import json
+import threading
 import time
 import uuid
 from contextlib import nullcontext
@@ -60,10 +61,36 @@ class AppSettingsStore:
         self.redis = redis_client
         self.redis_required = redis_required
         self.on_fallback = on_fallback
+        # Throttles the self-heal write a reader issues when a load-time normalizer (for
+        # example a retired-key migration) finds the stored document stale. That write is
+        # a courtesy, not a correctness requirement: every reader already gets the fully
+        # normalized result in memory regardless of whether this write runs or is skipped.
+        # Investigation found a caller that re-detects the same stale document on every
+        # read can end up re-attempting this write on effectively every call under load,
+        # which is pure overhead once the first attempt per window has run.
+        self._self_heal_write_lock = threading.Lock()
+        self._last_self_heal_write_attempt = 0.0
 
     def _fallback(self, error):
         if self.on_fallback is not None:
             self.on_fallback(error)
+
+    def write_if_due(self, transform, *, cooldown_seconds=30.0, expected_etag=None, defaults=None, write_guard=None):
+        """Call ``write`` at most once per ``cooldown_seconds``, across all callers/threads.
+
+        Returns the written document on an attempt that runs, or ``None`` when the attempt
+        was skipped because another call already ran one inside the cooldown window.
+        Propagates whatever ``write`` itself raises. Intended for self-heal/migration
+        write-backs that a reader may otherwise retry on every single call; it is not
+        meant for writes a caller is relying on actually landing (an explicit admin save,
+        for instance), which should keep calling ``write`` directly.
+        """
+        now = time.time()
+        with self._self_heal_write_lock:
+            if now - self._last_self_heal_write_attempt < cooldown_seconds:
+                return None
+            self._last_self_heal_write_attempt = now
+        return self.write(transform, expected_etag=expected_etag, defaults=defaults, write_guard=write_guard)
 
     def _read_cosmos(self, session_token=None):
         headers = {}

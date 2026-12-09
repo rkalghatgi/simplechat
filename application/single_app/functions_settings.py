@@ -2662,19 +2662,13 @@ def get_settings(use_cosmos=False, include_source=False):
                     level=logging.WARNING,
                 )
             try:
-                # Re-run migrations against the authoritative document, not the
-                # read snapshot. OCC retries preserve concurrent admin changes.
-                merged = store.write(normalize_loaded_settings)
-                log_event(
-                    "[SETTINGS_DIAG] store.write() returned without raising",
-                    extra={
-                        "write_etag": merged.get("_etag") if isinstance(merged, dict) else None,
-                        "write_revision": merged.get("_settings_revision") if isinstance(merged, dict) else None,
-                        "still_has_hide_app_title": isinstance(merged, dict) and "hide_app_title" in merged,
-                        "still_has_enable_mixed_source_manifest": isinstance(merged, dict) and "enable_mixed_source_manifest" in merged,
-                    },
-                    level=logging.WARNING,
-                )
+                # Re-run migrations against the authoritative document, not the read
+                # snapshot. OCC retries preserve concurrent admin changes. This write is
+                # throttled on the store itself (write_if_due): the in-memory `merged`
+                # result above is already fully normalized and is what gets returned
+                # below regardless, so a skipped write-back never affects correctness,
+                # only how quickly the stored document itself loses the retired keys.
+                write_result = store.write_if_due(normalize_loaded_settings)
             except (SettingsUnavailableError, SettingsConflictError) as error:
                 log_event(
                     "[SETTINGS_DIAG] store.write() raised",
@@ -2690,11 +2684,28 @@ def get_settings(use_cosmos=False, include_source=False):
                     level=logging.WARNING,
                 )
             else:
-                log_event(
-                    "[ASC] App settings defaults or migrations were persisted.",
-                    extra={"settings_source": settings_source},
-                    level=logging.INFO,
-                )
+                if write_result is None:
+                    log_event(
+                        "[SETTINGS_DIAG] Migration write-back skipped; within cooldown window",
+                        level=logging.DEBUG,
+                    )
+                else:
+                    merged = write_result
+                    log_event(
+                        "[SETTINGS_DIAG] store.write() returned without raising",
+                        extra={
+                            "write_etag": merged.get("_etag") if isinstance(merged, dict) else None,
+                            "write_revision": merged.get("_settings_revision") if isinstance(merged, dict) else None,
+                            "still_has_hide_app_title": isinstance(merged, dict) and "hide_app_title" in merged,
+                            "still_has_enable_mixed_source_manifest": isinstance(merged, dict) and "enable_mixed_source_manifest" in merged,
+                        },
+                        level=logging.WARNING,
+                    )
+                    log_event(
+                        "[ASC] App settings defaults or migrations were persisted.",
+                        extra={"settings_source": settings_source},
+                        level=logging.INFO,
+                    )
         return _format_result(attach_public_workspace_label_context(merged), settings_source)
 
     except Exception as e:

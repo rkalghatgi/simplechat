@@ -150,7 +150,10 @@ def test_migration_is_wired_into_get_settings_merge_flow():
     )
 
     get_settings_start = source.index("def get_settings(")
-    write_start = source.index("merged = store.write(normalize_loaded_settings)", get_settings_start)
+    # 1.0.117 throttles this self-heal write-back via write_if_due (AppSettingsStore), so
+    # repeated get_settings() calls stop re-attempting it on every read; the write itself
+    # still runs the same normalize_loaded_settings transform when it is due.
+    write_start = source.index("write_result = store.write_if_due(normalize_loaded_settings)", get_settings_start)
     condition_block = source[get_settings_start:write_start]
 
     assert "if merged != settings_item:" in condition_block, (
