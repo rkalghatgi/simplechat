@@ -31182,14 +31182,30 @@ def assess_history_only_answerability(gpt_client, gpt_model, conversation_histor
         timeout_seconds=AUXILIARY_MODEL_CALL_TIMEOUT_SECONDS,
         max_retries=0,
     )
-    assessment_response = guard_model_callable(
+    assessment_callable = guard_model_callable(
         bounded_create, conversation_history_for_api,
-    )(
-        model=gpt_model,
-        messages=assessment_messages,
-        max_tokens=180,
-        temperature=0,
     )
+    # Reasoning models (gpt-5/o1/o3/o4) reject max_tokens and non-default temperature;
+    # they spend hidden reasoning out of max_completion_tokens instead. Mirrors the same
+    # detection already used a few hundred lines below for the older-history summary call.
+    model_lower = str(gpt_model or "").strip().lower()
+    is_reasoning_assessment_model = any(
+        model_lower.startswith(prefix) or f"-{prefix}" in model_lower
+        for prefix in ("gpt-5", "o1", "o3", "o4")
+    )
+    if is_reasoning_assessment_model:
+        assessment_response = assessment_callable(
+            model=gpt_model,
+            messages=assessment_messages,
+            max_completion_tokens=180,
+        )
+    else:
+        assessment_response = assessment_callable(
+            model=gpt_model,
+            messages=assessment_messages,
+            max_tokens=180,
+            temperature=0,
+        )
     response_text = str(assessment_response.choices[0].message.content or '').strip()
     response_payload = _parse_json_object_from_text(response_text) or {}
 
