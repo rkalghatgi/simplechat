@@ -10627,6 +10627,12 @@ def register_route_backend_chats(bp):
             user_thread_id = response_message_context.get('thread_id')
             user_previous_thread_id = response_message_context.get('previous_thread_id')
 
+            # Captured when the preflight block below successfully fetches the conversation
+            # and builds its history segments, so the FINAL history preparation (region 5)
+            # can reuse them instead of re-querying Cosmos and re-running the "summarize
+            # older history" completion a second time for the same data.
+            reusable_preflight_all_messages = None
+            reusable_preflight_history_segments = None
             if (
                 not image_gen_enabled
                 and not original_hybrid_search_enabled
@@ -10668,6 +10674,14 @@ def register_route_backend_chats(bp):
                             user_message_id=user_message_id,
                             fallback_user_message=user_message,
                         )
+                        # The FINAL history preparation below runs with the same inputs
+                        # whenever this preflight block executes (it only runs when
+                        # explicit_external_retrieval_requested and
+                        # mixed_source_explicit_selection are both already False, which is
+                        # exactly what makes the final step's include_assistant_citation_context
+                        # resolve to True here too) -- so it's safe to hand this result forward.
+                        reusable_preflight_all_messages = preflight_messages
+                        reusable_preflight_history_segments = preflight_history_segments
                         log_history_summary_usage(
                             preflight_history_segments, user_id=user_id, conversation_id=conversation_id,
                             message_id=user_message_id, group_id=active_group_id,
@@ -12088,31 +12102,39 @@ def register_route_backend_chats(bp):
 
 
             try:
-                # Fetch ALL messages for potential summarization, sorted OLD->NEW
-                all_messages_query = "SELECT * FROM c WHERE c.conversation_id = @conv_id ORDER BY c.timestamp ASC"
-                params_all = [{"name": "@conv_id", "value": conversation_id}]
-                all_messages = list(cosmos_messages_container.query_items(
-                    query=all_messages_query, parameters=params_all, partition_key=conversation_id, enable_cross_partition_query=True
-                ))
-                history_segments = build_conversation_history_segments(
-                    all_messages=all_messages,
-                    conversation_history_limit=conversation_history_limit,
-                    enable_summarize_older_messages=enable_summarize_content_history_beyond_conversation_history_limit,
-                    gpt_client=gpt_client,
-                    gpt_model=gpt_model,
-                    gpt_reasoning_model_name=gpt_reasoning_model_name,
-                    user_message_id=user_message_id,
-                    fallback_user_message=user_message,
-                    include_assistant_citation_context=(
-                        not explicit_external_retrieval_requested
-                        and not mixed_source_explicit_selection
-                    ),
-                )
-                log_history_summary_usage(
-                    history_segments, user_id=user_id, conversation_id=conversation_id,
-                    message_id=user_message_id, group_id=active_group_id,
-                    public_workspace_id=active_public_workspace_id,
-                )
+                if reusable_preflight_history_segments is not None and reusable_preflight_all_messages is not None:
+                    # The preflight block above already fetched the full conversation and
+                    # built history segments (including the "summarize older history" call,
+                    # when enabled) for these same inputs moments ago -- reuse that result
+                    # instead of re-querying Cosmos and re-running the summary completion.
+                    all_messages = reusable_preflight_all_messages
+                    history_segments = reusable_preflight_history_segments
+                else:
+                    # Fetch ALL messages for potential summarization, sorted OLD->NEW
+                    all_messages_query = "SELECT * FROM c WHERE c.conversation_id = @conv_id ORDER BY c.timestamp ASC"
+                    params_all = [{"name": "@conv_id", "value": conversation_id}]
+                    all_messages = list(cosmos_messages_container.query_items(
+                        query=all_messages_query, parameters=params_all, partition_key=conversation_id, enable_cross_partition_query=True
+                    ))
+                    history_segments = build_conversation_history_segments(
+                        all_messages=all_messages,
+                        conversation_history_limit=conversation_history_limit,
+                        enable_summarize_older_messages=enable_summarize_content_history_beyond_conversation_history_limit,
+                        gpt_client=gpt_client,
+                        gpt_model=gpt_model,
+                        gpt_reasoning_model_name=gpt_reasoning_model_name,
+                        user_message_id=user_message_id,
+                        fallback_user_message=user_message,
+                        include_assistant_citation_context=(
+                            not explicit_external_retrieval_requested
+                            and not mixed_source_explicit_selection
+                        ),
+                    )
+                    log_history_summary_usage(
+                        history_segments, user_id=user_id, conversation_id=conversation_id,
+                        message_id=user_message_id, group_id=active_group_id,
+                        public_workspace_id=active_public_workspace_id,
+                    )
                 summary_of_older = history_segments['summary_of_older']
                 chat_tabular_files = history_segments['chat_tabular_files']
                 history_debug_info = history_segments.get('debug_info', {})
@@ -15618,6 +15640,12 @@ def register_route_backend_chats(bp):
                         )
                     )
 
+                # Captured when the preflight block below successfully fetches the conversation
+                # and builds its history segments, so the FINAL history preparation further
+                # down can reuse them instead of re-querying Cosmos and re-running the
+                # "summarize older history" completion a second time for the same data.
+                reusable_preflight_all_messages = None
+                reusable_preflight_history_segments = None
                 if (
                     not original_hybrid_search_enabled
                     and not explicit_external_retrieval_requested
@@ -15658,6 +15686,14 @@ def register_route_backend_chats(bp):
                                 user_message_id=user_message_id,
                                 fallback_user_message=user_message,
                             )
+                            # The FINAL history preparation below runs with the same inputs
+                            # whenever this preflight block executes (it only runs when
+                            # explicit_external_retrieval_requested and
+                            # mixed_source_explicit_selection are both already False, which is
+                            # exactly what makes the final step's include_assistant_citation_context
+                            # resolve to True here too) -- so it's safe to hand this result forward.
+                            reusable_preflight_all_messages = preflight_messages
+                            reusable_preflight_history_segments = preflight_history_segments
                             log_history_summary_usage(
                                 preflight_history_segments, user_id=user_id, conversation_id=conversation_id,
                                 message_id=user_message_id, group_id=active_group_id,
@@ -16823,31 +16859,39 @@ def register_route_backend_chats(bp):
                 final_api_source_refs = []
 
                 try:
-                    all_messages_query = "SELECT * FROM c WHERE c.conversation_id = @conv_id ORDER BY c.timestamp ASC"
-                    params_all = [{"name": "@conv_id", "value": conversation_id}]
-                    all_messages = list(cosmos_messages_container.query_items(
-                        query=all_messages_query, parameters=params_all,
-                        partition_key=conversation_id, enable_cross_partition_query=True
-                    ))
-                    history_segments = build_conversation_history_segments(
-                        all_messages=all_messages,
-                        conversation_history_limit=conversation_history_limit,
-                        enable_summarize_older_messages=enable_summarize_content_history_beyond_conversation_history_limit,
-                        gpt_client=gpt_client,
-                        gpt_model=gpt_model,
-                        gpt_reasoning_model_name=gpt_reasoning_model_name,
-                        user_message_id=user_message_id,
-                        fallback_user_message=user_message,
-                        include_assistant_citation_context=(
-                            not explicit_external_retrieval_requested
-                            and not mixed_source_explicit_selection
-                        ),
-                    )
-                    log_history_summary_usage(
-                        history_segments, user_id=user_id, conversation_id=conversation_id,
-                        message_id=user_message_id, group_id=active_group_id,
-                        public_workspace_id=active_public_workspace_id,
-                    )
+                    if reusable_preflight_history_segments is not None and reusable_preflight_all_messages is not None:
+                        # The preflight block above already fetched the full conversation and
+                        # built history segments (including the "summarize older history" call,
+                        # when enabled) for these same inputs moments ago -- reuse that result
+                        # instead of re-querying Cosmos and re-running the summary completion.
+                        all_messages = reusable_preflight_all_messages
+                        history_segments = reusable_preflight_history_segments
+                    else:
+                        all_messages_query = "SELECT * FROM c WHERE c.conversation_id = @conv_id ORDER BY c.timestamp ASC"
+                        params_all = [{"name": "@conv_id", "value": conversation_id}]
+                        all_messages = list(cosmos_messages_container.query_items(
+                            query=all_messages_query, parameters=params_all,
+                            partition_key=conversation_id, enable_cross_partition_query=True
+                        ))
+                        history_segments = build_conversation_history_segments(
+                            all_messages=all_messages,
+                            conversation_history_limit=conversation_history_limit,
+                            enable_summarize_older_messages=enable_summarize_content_history_beyond_conversation_history_limit,
+                            gpt_client=gpt_client,
+                            gpt_model=gpt_model,
+                            gpt_reasoning_model_name=gpt_reasoning_model_name,
+                            user_message_id=user_message_id,
+                            fallback_user_message=user_message,
+                            include_assistant_citation_context=(
+                                not explicit_external_retrieval_requested
+                                and not mixed_source_explicit_selection
+                            ),
+                        )
+                        log_history_summary_usage(
+                            history_segments, user_id=user_id, conversation_id=conversation_id,
+                            message_id=user_message_id, group_id=active_group_id,
+                            public_workspace_id=active_public_workspace_id,
+                        )
                     summary_of_older = history_segments['summary_of_older']
                     chat_tabular_files = history_segments['chat_tabular_files']
                     history_debug_info = history_segments.get('debug_info', {})

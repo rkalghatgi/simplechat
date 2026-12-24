@@ -2,6 +2,16 @@
 
 For feature-focused and fix-focused drill-downs by version, see [Features by Version](https://github.com/microsoft/simplechat/tree/main/docs/explanation/features) and [Fixes by Version](https://github.com/microsoft/simplechat/tree/main/docs/explanation/fixes).
 
+### **(v1.0.314)**
+
+#### Bug Fixes
+
+*   **Grounded Follow-Up Chat Turns No Longer Repeat a Cosmos Fetch and a Summary Call**
+    *   On a chat turn that follows up on prior grounded documents, the conversation's full message history was fetched from Cosmos DB and, when history summarization is enabled, summarized by the model twice in a row for the same data, before the answer was generated.
+    *   The second fetch and summary now reuse the first one instead of redoing the work, cutting a full Cosmos round trip and a full extra model completion call from these turns.
+    *   No change for turns that don't have prior grounded documents, or where the first attempt doesn't complete.
+    *   (Ref: `route_backend_chats.py`, `test_chat_grounded_history_preflight_dedup.py`, `CHAT_GROUNDED_HISTORY_PREFLIGHT_DEDUP_FIX.md`)
+
 ### **(v1.0.313)**
 
 #### Bug Fixes
