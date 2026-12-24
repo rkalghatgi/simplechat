@@ -120,7 +120,10 @@ def recovery_routes():
 
 
 @pytest.mark.parametrize("scope, scope_id", [("user", "owner"), ("group", "group-one")])
-@pytest.mark.parametrize("failure", ["integrity", "analysis", "azure", "storage", "runtime", "conflict"])
+@pytest.mark.parametrize(
+    "failure",
+    ["integrity", "analysis", "azure", "storage", "runtime", "conflict", "unexpected"],
+)
 def test_delete_failures_are_safe_json_and_retryable(recovery_routes, scope, scope_id, failure):
     harness = recovery_routes
     failures = {
@@ -130,6 +133,11 @@ def test_delete_failures_are_safe_json_and_retryable(recovery_routes, scope, sco
         "storage": WorkflowResultStorageUnavailableError("PRIVATE PROVIDER DETAILS"),
         "runtime": harness.helpers["RuntimeUnavailable"](),
         "conflict": harness.helpers["WorkflowRuntimeConflict"]("not_found"),
+        # Not a type the old narrow WORKFLOW_DELETE_FAILURE_ERRORS whitelist ever covered.
+        # Regression guard for the fix that broadened the route's except clause to
+        # `except Exception`, so any unanticipated cleanup failure still returns a safe
+        # JSON error instead of leaking Flask's raw unhandled-exception page.
+        "unexpected": KeyError("PRIVATE PROVIDER DETAILS"),
     }
     harness.delete_workflow.side_effect = [failures[failure], True]
     path = f"/api/{scope}/workflows/workflow-one"

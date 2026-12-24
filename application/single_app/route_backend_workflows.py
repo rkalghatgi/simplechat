@@ -2180,7 +2180,7 @@ def register_route_backend_workflows(bp):
 
         try:
             deleted = delete_personal_workflow(user_id, workflow_id)
-        except WORKFLOW_DELETE_FAILURE_ERRORS as exc:
+        except Exception as exc:
             return _workflow_delete_failure_response(exc, workflow_id, workspace_type='personal')
         if not deleted:
             return jsonify({'error': 'Workflow not found.'}), 404
@@ -2621,7 +2621,7 @@ def register_route_backend_workflows(bp):
 
         try:
             deleted = delete_group_workflow(group_id, workflow_id)
-        except WORKFLOW_DELETE_FAILURE_ERRORS as exc:
+        except Exception as exc:
             return _workflow_delete_failure_response(exc, workflow_id, workspace_type='group', group_id=group_id)
         if not deleted:
             return jsonify({'error': 'Workflow not found.'}), 404

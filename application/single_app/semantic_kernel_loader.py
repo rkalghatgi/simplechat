@@ -3620,6 +3620,44 @@ def load_user_semantic_kernel(kernel: Kernel, settings, user_id: str, redis_clie
     print(f"[SK_LOADER] User {user_id} Agent loading completed. Agent objects: {type(agent_objs)} with {len(agent_objs) if agent_objs else 0} items")
     return kernel, agent_objs
 
+def _register_global_model_only_service(kernel, settings):
+    """Register a bare AzureChatCompletion service on ``kernel``, no agent or tools.
+
+    Used both when no global agent is configured at all, and as the degraded fallback
+    when the configured global agent could not be loaded (e.g. it references an action
+    that no longer exists) -- basic chat keeps working instead of the whole app going
+    down for every request.
+    """
+    gpt_model_obj = settings.get('gpt_model', {})
+    selected_model = gpt_model_obj.get('selected', [{}])[0] if gpt_model_obj.get('selected') else {}
+    endpoint = settings.get("azure_openai_gpt_endpoint") or selected_model.get("endpoint")
+    key = settings.get("azure_openai_gpt_key") or selected_model.get("key")
+    deployment = settings.get("azure_openai_gpt_deployment") or selected_model.get("deploymentName")
+    api_version = settings.get("azure_openai_gpt_api_version") or selected_model.get("api_version")
+    if not (AzureChatCompletion and endpoint and key and deployment):
+        return
+    apim_enabled = settings.get("enable_gpt_apim", False)
+    chat_service = AzureChatCompletion(
+        service_id=f"aoai-chat-global",
+        deployment_name=deployment,
+        endpoint=endpoint,
+        api_key=key,
+        api_version=api_version,
+    )
+    kernel.add_service(guard_chat_service(chat_service))
+    log_event(
+        f"[SK_LOADER] Azure OpenAI chat completion service registered (kernel-only mode)",
+        {
+            "aoai_endpoint": endpoint,
+            "aoai_key": f"{key[:3]}..." if key else None,
+            "aoai_deployment": deployment,
+            "agent_name": None,
+            "apim_enabled": apim_enabled
+        },
+        level=logging.INFO
+    )
+
+
 def load_semantic_kernel(kernel: Kernel, settings):
     log_event("[SK_LOADER] Loading Semantic Kernel plugins...")
     log_event("[SK_LOADER] Global Semantic Kernel mode enabled. Loading global plugins and agents.", level=logging.INFO)
@@ -3919,61 +3957,44 @@ def load_semantic_kernel(kernel: Kernel, settings):
             log_event("[SK_LOADER] Using global_selected_agent", extra={"agent_id": global_selected_agent_cfg.get('id')}, level=logging.INFO)
             agent_type = (global_selected_agent_cfg.get('agent_type') or 'local').lower()
             global_selected_agent_cfg['agent_type'] = agent_type
-            if agent_type == 'local':
-                kernel, agent_objs = load_single_agent_for_kernel(kernel, global_selected_agent_cfg, settings, builtins, redis_client=None, mode_label="global", construction_profile="global")
-            elif agent_type in ('aifoundry', 'new_foundry', 'foundry_workflow'):
-                kernel, agent_objs = load_single_agent_for_kernel(kernel, global_selected_agent_cfg, settings, builtins, redis_client=None, mode_label="global", construction_profile="global")
-            else:
+            if agent_type not in ('local', 'aifoundry', 'new_foundry', 'foundry_workflow'):
                 log_event(
                     "[SK_LOADER] Unsupported agent_type for global agent. Defaulting to local path.",
                     level=logging.WARNING,
                     extra={"agent_id": global_selected_agent_cfg.get('id'), 'agent_type': agent_type, 'agent_name': global_selected_agent_cfg.get('name')}
                 )
+            try:
                 kernel, agent_objs = load_single_agent_for_kernel(kernel, global_selected_agent_cfg, settings, builtins, redis_client=None, mode_label="global", construction_profile="global")
-            log_event(f"[SK_LOADER] load_single_agent_for_kernel returned agent_objs: {type(agent_objs)} with {len(agent_objs) if agent_objs else 0} agents", level=logging.INFO)
+                log_event(f"[SK_LOADER] load_single_agent_for_kernel returned agent_objs: {type(agent_objs)} with {len(agent_objs) if agent_objs else 0} agents", level=logging.INFO)
+            except M365PolicyError:
+                raise
+            except ActionLoadRequired as e:
+                # Not actionable at startup: there is no interactive turn to resolve this
+                # into, and leaving it uncaught would crash every request (including health
+                # checks) until an admin fixes the agent's actions and the app is restarted.
+                log_event(
+                    "[SK_LOADER] Global agent has unavailable actions; falling back to kernel-only mode.",
+                    extra={
+                        "agent_id": global_selected_agent_cfg.get('id'),
+                        "agent_name": global_selected_agent_cfg.get('name'),
+                        "failures": e.failures,
+                    },
+                    level=logging.ERROR, exceptionTraceback=True,
+                )
+                agent_objs = None
+                _register_global_model_only_service(kernel, settings)
+            except Exception as e:
+                log_event(
+                    "[SK_LOADER] Failed to load global agent; falling back to kernel-only mode.",
+                    extra={"agent_id": global_selected_agent_cfg.get('id'), "agent_name": global_selected_agent_cfg.get('name'), "error": str(e)},
+                    level=logging.ERROR, exceptionTraceback=True,
+                )
+                agent_objs = None
+                _register_global_model_only_service(kernel, settings)
         else:
             log_event("[SK_LOADER] No global_selected_agent found. Proceeding in kernel-only mode.", level=logging.WARNING)
             agent_objs = None
-            # Optionally, register a global AzureChatCompletion service if config is present in settings
-            gpt_model_obj = settings.get('gpt_model', {})
-            selected_model = gpt_model_obj.get('selected', [{}])[0] if gpt_model_obj.get('selected') else {}
-            endpoint = settings.get("azure_openai_gpt_endpoint") or selected_model.get("endpoint")
-            key = settings.get("azure_openai_gpt_key") or selected_model.get("key")
-            deployment = settings.get("azure_openai_gpt_deployment") or selected_model.get("deploymentName")
-            api_version = settings.get("azure_openai_gpt_api_version") or selected_model.get("api_version")
-            if AzureChatCompletion and endpoint and key and deployment:
-                apim_enabled = settings.get("enable_gpt_apim", False)
-                if apim_enabled:
-                    chat_service = AzureChatCompletion(
-                            service_id=f"aoai-chat-global",
-                            deployment_name=deployment,
-                            endpoint=endpoint,
-                            api_key=key,
-                            api_version=api_version,
-                            # default_headers={"Ocp-Apim-Subscription-Key": key}
-                    )
-                    kernel.add_service(guard_chat_service(chat_service))
-                else:
-                    chat_service = AzureChatCompletion(
-                            service_id=f"aoai-chat-global",
-                            deployment_name=deployment,
-                            endpoint=endpoint,
-                            api_key=key,
-                            api_version=api_version,
-                            # default_headers={"Ocp-Apim-Subscription-Key": key}
-                        )
-                    kernel.add_service(guard_chat_service(chat_service))
-                log_event(
-                    f"[SK_LOADER] Azure OpenAI chat completion service registered (kernel-only mode)",
-                    {
-                        "aoai_endpoint": endpoint,
-                        "aoai_key": f"{key[:3]}..." if key else None,
-                        "aoai_deployment": deployment,
-                        "agent_name": None,
-                        "apim_enabled": apim_enabled
-                    },
-                    level=logging.INFO
-                )
+            _register_global_model_only_service(kernel, settings)
 
     # Return both kernel and all agents (including orchestrator) for use in the app
     log_event(f"[SK_LOADER] load_semantic_kernel final return - agent_objs: {type(agent_objs)} with {len(agent_objs) if agent_objs else 0} agents", level=logging.INFO)

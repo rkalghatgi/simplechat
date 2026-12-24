@@ -2,6 +2,21 @@
 
 For feature-focused and fix-focused drill-downs by version, see [Features by Version](https://github.com/microsoft/simplechat/tree/main/docs/explanation/features) and [Fixes by Version](https://github.com/microsoft/simplechat/tree/main/docs/explanation/fixes).
 
+### **(v1.0.313)**
+
+#### Bug Fixes
+
+*   **A Broken Global Agent No Longer Crashes Every Request**
+    *   If the globally-selected agent references an action that no longer exists (or otherwise fails to load), the application now starts in a degraded kernel-only chat mode instead of failing every request, including health checks, until the data is fixed.
+    *   M365 policy failures still halt startup, matching the existing behavior for the multi-agent orchestrator path, which already had this protection.
+    *   Trade-off: because startup now succeeds on the first attempt, fixing a broken global agent's configuration afterward requires an app restart to take effect, rather than self-healing on the next request.
+    *   (Ref: `semantic_kernel_loader.py`, `test_global_agent_action_load_resilience.py`, `GLOBAL_AGENT_ACTION_LOAD_RESILIENCE_FIX.md`)
+
+*   **Workflow Delete Failures Always Return a Safe Error Instead of a Raw Server Error Page**
+    *   Deleting a personal or group workflow now returns the app's normal JSON error response for any unexpected failure during cleanup, instead of occasionally showing a generic server error page.
+    *   The response message and logging are unchanged; only the range of failures that gets the safe response is wider.
+    *   (Ref: `route_backend_workflows.py`, `test_workflow_delete_recovery_routes.py`, `WORKFLOW_DELETE_ERROR_HANDLING_FIX.md`)
+
 ### **(v1.0.312)**
 
 #### Bug Fixes
