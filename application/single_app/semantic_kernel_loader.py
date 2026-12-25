@@ -8,6 +8,7 @@ Loader for Semantic Kernel plugins/actions from app settings.
 import logging
 import builtins
 import os
+import threading
 from copy import deepcopy
 from content_screening.access import guard_chat_service
 from agent_execution_context import current_agent_execution, execution_user_id as get_execution_user_id
@@ -197,6 +198,87 @@ except ImportError:
         exceptionTraceback=True
     )
 log_event("[SK_LOADER] Completed imports")
+
+
+# One token provider (and the credential backing it) is cached per unique auth
+# configuration, mirroring get_redis_credential_provider() in
+# functions_redis_client.py. Building a fresh DefaultAzureCredential/
+# ClientSecretCredential per call makes every one pay a full credential-chain
+# probe from scratch -- measured locally at tens of seconds across a single
+# chat turn's several token needs -- instead of the SDK's normal cached-token
+# reuse, which only works when the same credential instance is reused.
+_token_provider_cache = {}
+_token_provider_cache_lock = threading.Lock()
+
+
+def _cached_token_provider(auth_settings, scope, authority):
+    """Return a bearer token provider for this exact auth configuration, cached.
+
+    The cache key includes every field that changes which identity or resource
+    the resulting token is for (auth type, tenant/client ids, the service
+    principal secret, the managed identity client id, authority, and scope), so
+    a different configured connection -- or a rotated secret -- never risks
+    reusing another identity's token; it simply misses the cache and builds a
+    fresh one. Never raises on its own; cache lookups failing fall back to
+    building uncached rather than breaking the chat turn.
+    """
+    auth_type = (auth_settings.get("type") or "managed_identity").lower()
+    cache_identity_key = (
+        auth_type,
+        auth_settings.get("tenant_id"),
+        auth_settings.get("client_id"),
+        auth_settings.get("client_secret"),
+        auth_settings.get("managed_identity_client_id"),
+    )
+    cache_key = (cache_identity_key, authority, scope)
+
+    try:
+        with _token_provider_cache_lock:
+            cached = _token_provider_cache.get(cache_key)
+            if cached is not None:
+                return cached
+    except Exception:
+        cached = None
+
+    if auth_type == "service_principal":
+        credential = ClientSecretCredential(
+            tenant_id=auth_settings.get("tenant_id"),
+            client_id=auth_settings.get("client_id"),
+            client_secret=auth_settings.get("client_secret"),
+            authority=authority,
+        )
+    else:
+        credential = DefaultAzureCredential(
+            managed_identity_client_id=auth_settings.get("managed_identity_client_id") or None,
+            authority=authority,
+        )
+
+    token_provider = get_bearer_token_provider(credential, scope)
+
+    # A rotated secret changes cache_key (the secret is part of it) but must not
+    # leave the old secret's entry cached forever alongside the new one. Identify
+    # "the same connection, different secret" by everything in cache_key *except*
+    # the secret: auth type, tenant/client ids, managed identity client id,
+    # authority, and scope. Deliberately excludes the secret itself from this
+    # fingerprint, and deliberately does NOT drop authority/scope -- two different
+    # scopes (e.g. aoai vs. foundry) under the same identity are different, valid,
+    # independently-cached entries, not staleness.
+    rotation_fingerprint = (auth_type, cache_identity_key[1], cache_identity_key[2], cache_identity_key[4], authority, scope)
+
+    try:
+        with _token_provider_cache_lock:
+            for stale_key in [
+                key for key in _token_provider_cache
+                if key != cache_key and (
+                    key[0][0], key[0][1], key[0][2], key[0][4], key[1], key[2]
+                ) == rotation_fingerprint
+            ]:
+                _token_provider_cache.pop(stale_key, None)
+            _token_provider_cache[cache_key] = token_provider
+    except Exception:
+        pass
+
+    return token_provider
 
 
 DEFAULT_MAX_AUTO_INVOKE_ATTEMPTS = 60
@@ -693,28 +775,16 @@ def resolve_agent_config(agent, settings, group_scope_id=None, execution_user_id
         return resolve_model_endpoint_foundry_scope(auth_settings, endpoint=endpoint)
 
     def build_token_provider(auth_settings, provider="aoai", endpoint=None):
-        auth_type = (auth_settings.get("type") or "managed_identity").lower()
         authority = resolve_authority(auth_settings)
-        if auth_type == "service_principal":
-            credential = ClientSecretCredential(
-                tenant_id=auth_settings.get("tenant_id"),
-                client_id=auth_settings.get("client_id"),
-                client_secret=auth_settings.get("client_secret"),
-                authority=authority,
-            )
-        else:
-            managed_identity_client_id = auth_settings.get("managed_identity_client_id") or None
-            credential = DefaultAzureCredential(
-                managed_identity_client_id=managed_identity_client_id,
-                authority=authority,
-            )
-
         if provider in ("aifoundry", "new_foundry", "foundry_workflow"):
             scope = resolve_foundry_scope(auth_settings, endpoint=endpoint)
         else:
             scope = resolve_aoai_scope()
 
-        return get_bearer_token_provider(credential, scope)
+        # Cached per exact auth configuration (see _cached_token_provider) so
+        # repeated calls within and across requests reuse the same credential
+        # instead of each paying a full credential-chain probe from scratch.
+        return _cached_token_provider(auth_settings, scope, authority)
 
     def resolve_global_gpt_token_provider(global_key):
         auth_type = (settings.get("azure_openai_gpt_authentication_type") or "key").lower()

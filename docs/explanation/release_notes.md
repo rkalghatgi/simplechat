@@ -2,6 +2,16 @@
 
 For feature-focused and fix-focused drill-downs by version, see [Features by Version](https://github.com/microsoft/simplechat/tree/main/docs/explanation/features) and [Fixes by Version](https://github.com/microsoft/simplechat/tree/main/docs/explanation/fixes).
 
+### **(v1.0.316)**
+
+#### Bug Fixes
+
+*   **Chat No Longer Rebuilds an Azure Credential From Scratch on Every Model Call**
+    *   Real timing data showed a single chat turn repeating a full Azure credential chain-probe (environment, managed identity, shared token cache, then the Azure CLI) multiple times, costing many seconds, especially in local development where no managed-identity endpoint is available.
+    *   Model-connection credentials and bearer-token providers are now built once per distinct configuration and reused, instead of being reconstructed on every call. A rotated service-principal secret is still a cache miss and replaces its old entry.
+    *   No change to token-expiry handling or validation; the benefit is largest locally and smaller, but still present, once deployed to Azure.
+    *   (Ref: `semantic_kernel_loader.py`, `test_semantic_kernel_token_provider_cache.py`, `SEMANTIC_KERNEL_TOKEN_PROVIDER_CACHE_FIX.md`)
+
 ### **(v1.0.315)**
 
 #### User Interface Enhancements
