@@ -2,6 +2,15 @@
 
 For feature-focused and fix-focused drill-downs by version, see [Features by Version](https://github.com/microsoft/simplechat/tree/main/docs/explanation/features) and [Fixes by Version](https://github.com/microsoft/simplechat/tree/main/docs/explanation/fixes).
 
+### **(v1.0.315)**
+
+#### User Interface Enhancements
+
+*   **Chat Now Logs Where Time Goes Before the First "Thinking" Step**
+    *   Real usage data showed most of a chat turn's latency happens before the first "thought" is recorded, because that tracking doesn't start until partway through the request.
+    *   The chat API now logs elapsed-time checkpoints (`[CHAT_TIMING] ...`) after settings/request parsing, after workspace scope resolution, and around response tracking setup, in both the regular and streaming chat paths. Diagnostic only; no behavior change.
+    *   (Ref: `route_backend_chats.py`, `test_chat_pre_search_timing_checkpoints.py`)
+
 ### **(v1.0.314)**
 
 #### Bug Fixes

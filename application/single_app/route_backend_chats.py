@@ -9275,7 +9275,11 @@ def register_route_backend_chats(bp):
                     'error': 'User not authenticated'
                 }), 401
             withhold_unavailable_document_request(settings, data)
-
+            log_event(
+                "[CHAT_TIMING] settings_and_request_parsed",
+                extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                level=logging.INFO,
+            )
             if data.get('workflow_result_context') is not None:
                 payload, status = execute_workflow_result_chat_request(
                     data, publish_background_event=publish_background_event,
@@ -9393,6 +9397,11 @@ def register_route_backend_chats(bp):
             active_group_id = scope_context['active_group_id']
             active_public_workspace_ids = scope_context['active_public_workspace_ids']
             active_public_workspace_id = scope_context['active_public_workspace_id']
+            log_event(
+                "[CHAT_TIMING] scope_resolved",
+                extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                level=logging.INFO,
+            )
             frontend_gpt_model = data.get('model_deployment')
             top_n_results = data.get('top_n')  # Extract top_n parameter from request
             classifications_to_send = data.get('classifications')  # Extract classifications parameter from request
@@ -10612,6 +10621,11 @@ def register_route_backend_chats(bp):
                 cosmos_conversations_container.replace_item(item=conversation_item['id'], body=conversation_item)
                 invalidate_conversation_cache_for_item(conversation_item, reason="conversation_title_initialized")
 
+            log_event(
+                "[CHAT_TIMING] pre_response_tracking_init",
+                extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                level=logging.INFO,
+            )
             assistant_message_id, thought_tracker, assistant_thread_attempt, response_message_context = _initialize_assistant_response_tracking(
                 conversation_id=conversation_id,
                 user_message_id=user_message_id,
@@ -10626,7 +10640,11 @@ def register_route_backend_chats(bp):
             user_info_for_assistant = response_message_context.get('user_info')
             user_thread_id = response_message_context.get('thread_id')
             user_previous_thread_id = response_message_context.get('previous_thread_id')
-
+            log_event(
+                "[CHAT_TIMING] response_tracking_initialized",
+                extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                level=logging.INFO,
+            )
             # Captured when the preflight block below successfully fetches the conversation
             # and builds its history segments, so the FINAL history preparation (region 5)
             # can reuse them instead of re-querying Cosmos and re-running the "summarize
@@ -13881,6 +13899,11 @@ def register_route_backend_chats(bp):
             settings = get_settings()
             withhold_unavailable_document_request(settings, data)
             request_start_time = time.time()
+            log_event(
+                "[CHAT_TIMING] settings_and_request_parsed",
+                extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                level=logging.INFO,
+            )
         except Exception as e:
             log_event(
                 f'[STREAMING] Failed to parse stream request: {e}',
@@ -13920,6 +13943,11 @@ def register_route_backend_chats(bp):
             active_group_ids=data.get('active_group_ids', []),
             active_public_workspace_id=data.get('active_public_workspace_id'),
             active_public_workspace_ids=data.get('active_public_workspace_ids', []),
+        )
+        log_event(
+            "[CHAT_TIMING] initial_scope_resolved",
+            extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+            level=logging.INFO,
         )
         try:
             input_check = check_chat_content(
@@ -14326,6 +14354,11 @@ def register_route_backend_chats(bp):
                 active_group_id = scope_context['active_group_id']
                 active_public_workspace_ids = scope_context['active_public_workspace_ids']
                 active_public_workspace_id = scope_context['active_public_workspace_id']
+                log_event(
+                    "[CHAT_TIMING] scope_resolved",
+                    extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                    level=logging.INFO,
+                )
                 frontend_gpt_model = data.get('model_deployment')
                 frontend_model_id = data.get('model_id')
                 frontend_model_endpoint_id = data.get('model_endpoint_id')
@@ -15554,6 +15587,11 @@ def register_route_backend_chats(bp):
                     if title_updated:
                         yield _build_conversation_metadata_stream_event(conversation_item)
 
+                log_event(
+                    "[CHAT_TIMING] pre_response_tracking_init",
+                    extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                    level=logging.INFO,
+                )
                 assistant_message_id, thought_tracker, assistant_thread_attempt, response_message_context = _initialize_assistant_response_tracking(
                     conversation_id=conversation_id,
                     user_message_id=user_message_id,
@@ -15569,7 +15607,11 @@ def register_route_backend_chats(bp):
                 user_info_for_assistant = response_message_context.get('user_info')
                 user_thread_id = response_message_context.get('thread_id')
                 user_previous_thread_id = response_message_context.get('previous_thread_id')
-
+                log_event(
+                    "[CHAT_TIMING] response_tracking_initialized",
+                    extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                    level=logging.INFO,
+                )
                 def serialize_thought_event(step_type, content, step_index, message_id=None, detail=None, activity=None, progress=None, reasoning_adjustments=None):
                     payload = {
                         'type': 'thought',
