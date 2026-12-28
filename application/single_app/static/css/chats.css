@@ -1378,6 +1378,10 @@ body.layout-split .gutter {
 
 .citations-container {
   /* background-color: #f0f0f0; Slightly different bg if needed */
+  display: flex; /* Lay pills out as a proper wrapping row instead of relying on */
+  flex-wrap: wrap; /* incidental inline-block whitespace, which let a pill that */
+  gap: 0.4rem; /* wrapped onto two lines visually overlap the next pill (#1.0.317). */
+  align-items: flex-start;
   padding: 10px 0 5px 0; /* Padding top/bottom, no horizontal needed */
   margin-top: 10px; /* Space above the border-top */
   border-top: 1px solid #e0e0e0 !important; /* Separator line */
@@ -1387,12 +1391,12 @@ body.layout-split .gutter {
 .citation-button {
   font-size: 0.8rem; /* Smaller text */
   padding: 0.2rem 0.5rem; /* Adjust padding */
-  white-space: normal; /* Allow text wrapping within button */
-  text-align: left;   /* Align text left if it wraps */
-  line-height: 1.3;   /* Adjust line height for wrapped text */
-  /* display: inline-flex; */ /* Ensures icon and text align nicely */
-  /* align-items: center; */
-  max-width: 100%; /* Prevent button from becoming excessively wide */
+  display: inline-flex; /* Ensures icon and text align nicely */
+  align-items: center;
+  white-space: nowrap; /* Never wrap inside the pill -- an inline-block pill that */
+  overflow: hidden; /* wrapped to two lines could visually overlap the next pill's */
+  text-overflow: ellipsis; /* baseline-aligned box. Truncate long names instead; the */
+  max-width: 260px; /* full name is still available via the pill's title attribute. */
 }
 
 .citation-button i {

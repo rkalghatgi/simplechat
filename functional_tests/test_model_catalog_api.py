@@ -70,6 +70,10 @@ def catalog_api(monkeypatch):
         "get_auth_security": lambda: [],
         "login_required": require_role(), "user_required": require_role(),
         "admin_required": require_role(admin=True),
+        # save_model_catalog_change() clears the request-scoped settings cache
+        # after a successful write (see functions_settings.py); a no-op here is
+        # fine, this harness doesn't exercise that cache.
+        "_delete_request_cached_app_settings": lambda: None,
     }
     settings_tree = ast.parse((APP / "functions_settings.py").read_text())
     save = next(node for node in settings_tree.body if isinstance(node, ast.FunctionDef) and node.name == "save_model_catalog_change")

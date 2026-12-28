@@ -15,6 +15,9 @@ from azure.cosmos.exceptions import (
 )
 from functions_model_persona import validate_model_persona_settings_document
 from redis.exceptions import RedisError
+import logging
+
+_diag_logger = logging.getLogger(__name__)
 
 
 SETTINGS_ID = "app_settings"
@@ -76,6 +79,21 @@ class AppSettingsStore:
             partition_key=SETTINGS_ID,
             session_token=session_token,
             response_hook=capture_headers,
+        )
+        # TEMP DIAGNOSTIC (remove before commit): the Cosmos SDK's own
+        # verbose HTTP logging redacts x-ms-request-duration-ms/
+        # x-ms-request-charge by default (azure-core's HttpLoggingPolicy
+        # allowlist doesn't include them), so pull the real numbers
+        # straight from the already-captured response headers instead, to
+        # answer "is serverless mode adding latency to this read?" with
+        # actual data. Uses the stdlib logging module directly (not
+        # functions_appinsights.log_event) -- this file must stay free of
+        # that import to avoid a circular import through app_settings_cache
+        # (see test_app_settings_import_boundaries.py).
+        _diag_logger.warning(
+            "[SETTINGS_CACHE_DIAG] cosmos read duration duration_ms=%s request_charge_ru=%s",
+            headers.get("x-ms-request-duration-ms"),
+            headers.get("x-ms-request-charge"),
         )
         return _plain_document(document), headers.get("x-ms-session-token", session_token)
 

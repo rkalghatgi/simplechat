@@ -2,6 +2,16 @@
 
 For feature-focused and fix-focused drill-downs by version, see [Features by Version](https://github.com/microsoft/simplechat/tree/main/docs/explanation/features) and [Fixes by Version](https://github.com/microsoft/simplechat/tree/main/docs/explanation/fixes).
 
+### **(v1.0.317)**
+
+#### Bug Fixes
+
+*   **Chat No Longer Re-Reads App Settings From Cosmos Hundreds of Times Per Turn**
+    *   Live log data showed a single chat turn triggering 300+ redundant reads of the same `app_settings` Cosmos document, because many independent call sites each ask for settings during one request.
+    *   App settings are now cached for the duration of a single request only (never across requests or workers), so one request reads the document at most once and a settings update within that same request is still seen immediately by later reads in it.
+    *   An explicit authoritative read (`use_cosmos=True`) or a request for settings-source metadata (`include_source=True`) always bypasses the cache, in both directions. No change to cross-request or cross-worker consistency.
+    *   (Ref: `functions_settings.py`, `test_app_settings_request_scoped_cache.py`, `APP_SETTINGS_REQUEST_SCOPED_CACHE_FIX.md`)
+
 ### **(v1.0.316)**
 
 #### Bug Fixes

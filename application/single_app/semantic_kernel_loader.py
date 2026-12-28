@@ -9,6 +9,7 @@ import logging
 import builtins
 import os
 import threading
+import time
 from copy import deepcopy
 from content_screening.access import guard_chat_service
 from agent_execution_context import current_agent_execution, execution_user_id as get_execution_user_id
@@ -2404,7 +2405,19 @@ def load_single_agent_for_kernel(
         kernel = Kernel()
         load_agent_core_plugins(kernel, settings)
         construction_profile = "agent-core"
+    # TEMP DIAGNOSTIC (remove before commit): isolate how much of the ~40s
+    # per-turn kernel build is spent resolving the agent's model/credential
+    # config vs. loading its specific actions/plugins below.
+    _resolve_agent_config_start = time.time()
     agent_config = resolve_agent_config(agent_cfg, settings, group_scope_id=group_scope_id, execution_user_id=execution_user_id)
+    log_event(
+        "[CHAT_TIMING] resolve_agent_config_duration",
+        extra={
+            "agent_name": agent_cfg.get("name"),
+            "duration_ms": round((time.time() - _resolve_agent_config_start) * 1000, 1),
+        },
+        level=logging.INFO,
+    )
     agent_config["reasoning_effort"] = agent_cfg.get("reasoning_effort", agent_config.get("reasoning_effort"))
     if invocation_capture is not None and (
         agent_config.get("token_provider") is not None
@@ -2637,6 +2650,11 @@ def load_single_agent_for_kernel(
             group_id = agent_config.get("group_id") if agent_is_group else None
             print(f"[SK_LOADER] Agent scope - is_global: {agent_is_global}, is_group: {agent_is_group}, plugin_mode: {plugin_mode}, group_id: {group_id}")
             plugin_kwargs = {"before_plugins_load": capture_configuration} if invocation_capture is not None else {}
+            # TEMP DIAGNOSTIC (remove before commit): this is the other half
+            # of the ~40s kernel build -- loading the agent's specific
+            # actions (e.g. the Yamcs connection), separate from the generic
+            # model/credential resolution timed above.
+            _agent_specific_plugins_start = time.time()
             try:
                 prepared_plugins = load_agent_specific_plugins(
                     kernel,
@@ -2653,6 +2671,16 @@ def load_single_agent_for_kernel(
                 if invocation_capture is not None:
                     invocation_capture.fail(exc)
                 raise
+            finally:
+                log_event(
+                    "[CHAT_TIMING] load_agent_specific_plugins_duration",
+                    extra={
+                        "agent_name": agent_config.get("name"),
+                        "actions_to_load": agent_config.get("actions_to_load"),
+                        "duration_ms": round((time.time() - _agent_specific_plugins_start) * 1000, 1),
+                    },
+                    level=logging.INFO,
+                )
             if invocation_capture is not None:
                 captured_plugins = prepared_plugins
 
@@ -3565,7 +3593,19 @@ def load_user_semantic_kernel(kernel: Kernel, settings, user_id: str, redis_clie
     # DON'T load all user plugins globally - only load core plugins for per-user mode
     # Agent-specific plugins will be loaded by the agent itself based on actions_to_load
     # Only load core Semantic Kernel plugins here
+    # TEMP DIAGNOSTIC (remove before commit): this core-plugin build is the
+    # "real build" half of the two independent builds found earlier (the
+    # preflight check_chat_actions() does its own, separate core-plugin
+    # build). Timing it in isolation shows how much of the real build is
+    # just this step vs. the agent-specific work timed inside
+    # load_single_agent_for_kernel().
+    _per_user_core_plugins_start = time.time()
     load_agent_core_plugins(kernel, settings, construction_profile="per-user")
+    log_event(
+        "[CHAT_TIMING] per_user_core_plugins_duration",
+        extra={"duration_ms": round((time.time() - _per_user_core_plugins_start) * 1000, 1)},
+        level=logging.INFO,
+    )
 
     # Get selected agent from user settings (this still needs to be in user settings for UI state)
     user_settings = get_user_settings(user_id).get('settings', {})

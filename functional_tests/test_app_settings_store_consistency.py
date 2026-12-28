@@ -355,6 +355,10 @@ def load_update_settings(store):
         "log_event": lambda *_args, **_kwargs: None,
         "is_tabular_processing_enabled": lambda _settings: False,
         "platform_hook": platform_hook,
+        # update_settings() clears the request-scoped settings cache after a
+        # successful write (see functions_settings.py); a no-op here is fine,
+        # these tests don't exercise that cache.
+        "_delete_request_cached_app_settings": lambda: None,
     }
     for name in (
         "normalize_group_workflow_assignment_settings", "normalize_agents_page_promoted_popular_settings",
@@ -567,6 +571,11 @@ def load_get_settings(store):
         "normalize_document_intelligence_pdf_image_extraction_mode": lambda mode: mode,
         "is_tabular_processing_enabled": lambda settings: False,
         "normalize_terms_of_use_revision": normalize_terms_of_use_revision,
+        # The request-scoped settings cache (see functions_settings.py's
+        # _get_app_settings_request_cache()): always a miss here, never stored,
+        # so every call exercises the real Cosmos/Redis read path these tests cover.
+        "_get_request_cached_app_settings": lambda: None,
+        "_set_request_cached_app_settings": lambda doc: None,
     }
     for node in ast.walk(getter.body[0]):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in namespace:

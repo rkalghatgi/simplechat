@@ -4291,7 +4291,17 @@ def _set_authorized_chat_request_context(user_id, conversation_id, scope_context
     elif request_body.get('action_recovery') is not None:
         raise ActionRecoveryError()
     if agent_selection and not getattr(g, 'action_recovery_admitted', False):
+        # TEMP DIAGNOSTIC (remove before commit): measure the preflight
+        # action-health-check's own cost in isolation -- it builds a full,
+        # throwaway Kernel + core plugins + agent actions just to validate
+        # they still load, separately from the real kernel build later.
+        _preflight_start = time.time()
         check_chat_actions(request_body, admit=True)
+        log_event(
+            "[CHAT_TIMING] action_preflight_duration",
+            extra={"duration_ms": round((time.time() - _preflight_start) * 1000, 1)},
+            level=logging.INFO,
+        )
         g.action_recovery_admitted = True
     if agent_selection and not getattr(g, 'm365_chat_preflight_complete', False):
         agent = _resolve_canonical_chat_agent(user_id, get_settings(), agent_selection)
@@ -14414,11 +14424,35 @@ def register_route_backend_chats(bp):
                 redis_client = None
                 if enable_semantic_kernel and per_user_semantic_kernel:
                     redis_client = current_app.config.get('SESSION_REDIS') if 'current_app' in globals() else None
+                    # TEMP DIAGNOSTIC (remove before commit): measure the real
+                    # kernel build's own cost, to compare against the preflight
+                    # action-health-check's cost logged above -- they both
+                    # build a full kernel + core plugins + agent actions.
+                    log_event(
+                        "[CHAT_TIMING] pre_real_kernel_build",
+                        extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                        level=logging.INFO,
+                    )
                     initialize_semantic_kernel(user_id=user_id, redis_client=redis_client)
+                    log_event(
+                        "[CHAT_TIMING] post_real_kernel_build",
+                        extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                        level=logging.INFO,
+                    )
                     debug_print(f"[DEBUG] Initialized Semantic Kernel for user {user_id}")
                 elif enable_semantic_kernel:
                     if getattr(g, 'action_recovery_selected_agent', None):
+                        log_event(
+                            "[CHAT_TIMING] pre_real_kernel_build",
+                            extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                            level=logging.INFO,
+                        )
                         initialize_selected_global_agent(g.action_recovery_selected_agent, settings, user_id)
+                        log_event(
+                            "[CHAT_TIMING] post_real_kernel_build",
+                            extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                            level=logging.INFO,
+                        )
                     else:
                         g.kernel = getattr(builtins, 'kernel', None)
                         g.kernel_agents = getattr(builtins, 'kernel_agents', None)
@@ -15718,6 +15752,10 @@ def register_route_backend_chats(bp):
                                 partition_key=conversation_id,
                                 enable_cross_partition_query=True,
                             ))
+                            # TEMP DIAGNOSTIC (remove before commit): isolate the cost of this
+                            # preflight history-segment build (which can itself call the LLM to
+                            # summarize older messages) from the rest of the pre-search gap.
+                            _history_segments_build_start = time.time()
                             preflight_history_segments = build_conversation_history_segments(
                                 all_messages=preflight_messages,
                                 conversation_history_limit=conversation_history_limit,
@@ -15727,6 +15765,11 @@ def register_route_backend_chats(bp):
                                 gpt_reasoning_model_name=gpt_reasoning_model_name,
                                 user_message_id=user_message_id,
                                 fallback_user_message=user_message,
+                            )
+                            log_event(
+                                "[CHAT_TIMING] history_segments_build_duration",
+                                extra={"duration_ms": round((time.time() - _history_segments_build_start) * 1000, 1)},
+                                level=logging.INFO,
                             )
                             # The FINAL history preparation below runs with the same inputs
                             # whenever this preflight block executes (it only runs when
@@ -15741,6 +15784,11 @@ def register_route_backend_chats(bp):
                                 message_id=user_message_id, group_id=active_group_id,
                                 public_workspace_id=active_public_workspace_id,
                             )
+                            # TEMP DIAGNOSTIC (remove before commit): this is a real LLM call
+                            # (judging whether prior conversation context already answers the
+                            # question) that happens before the search phase even starts, and
+                            # was previously invisible in the UI's "thought" trace.
+                            _history_answerability_start = time.time()
                             history_only_answerability = assess_history_only_answerability(
                                 gpt_client,
                                 gpt_model,
@@ -15749,6 +15797,11 @@ def register_route_backend_chats(bp):
                                     settings.get('default_system_prompt', '').strip(),
                                 ),
                                 model_name=gpt_reasoning_model_name,
+                            )
+                            log_event(
+                                "[CHAT_TIMING] history_answerability_duration",
+                                extra={"duration_ms": round((time.time() - _history_answerability_start) * 1000, 1)},
+                                level=logging.INFO,
                             )
                         except Exception as assessment_error:
                             debug_print(
@@ -15836,6 +15889,9 @@ def register_route_backend_chats(bp):
                     is_mixed_source_chat_search_enabled(settings)
                     and history_grounded_search_used
                 ):
+                    # TEMP DIAGNOSTIC (remove before commit): another pre-search step not
+                    # currently visible in the UI thought trace.
+                    _mixed_source_partition_start = time.time()
                     history_context = _resolve_chat_mixed_source_partition(
                         settings,
                         user_id,
@@ -15846,6 +15902,11 @@ def register_route_backend_chats(bp):
                         active_public_workspace_ids=effective_active_public_workspace_ids,
                         cancel_requested=stream_cancel_requested,
                         request_correlation_id=mixed_source_request_correlation_id,
+                    )
+                    log_event(
+                        "[CHAT_TIMING] mixed_source_partition_duration",
+                        extra={"duration_ms": round((time.time() - _mixed_source_partition_start) * 1000, 1)},
+                        level=logging.INFO,
                     )
                     mixed_source_manifest = history_context.get('manifest') or []
                     mixed_source_partitions = history_context.get('partitions') or {}
@@ -15880,6 +15941,16 @@ def register_route_backend_chats(bp):
                         if len(effective_selected_document_ids) == 1
                         else None
                     )
+
+                # TEMP DIAGNOSTIC (remove before commit): bounds the whole "pre-search" gap
+                # (history-context checks, answerability LLM call, mixed-source partition
+                # resolution) that happens between response_tracking_initialized and the
+                # point the UI actually shows the "search" thought.
+                log_event(
+                    "[CHAT_TIMING] pre_search_dispatch",
+                    extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                    level=logging.INFO,
+                )
 
                 # Hybrid search (if enabled)
                 combined_documents = []
@@ -16114,6 +16185,16 @@ def register_route_backend_chats(bp):
                     if search_results:
                         unique_doc_names_stream = set(doc.get('file_name', 'Unknown') for doc in search_results)
                         yield emit_thought('search', f"Found {len(search_results)} results from {len(unique_doc_names_stream)} documents")
+                        # TEMP DIAGNOSTIC (remove before commit): bound the
+                        # post-kernel-build generation phase into search vs.
+                        # everything-after-search (history prep, agent setup,
+                        # the actual model/tool-call work), which together
+                        # made up ~111-126s of unexplained time per turn.
+                        log_event(
+                            "[CHAT_TIMING] post_search",
+                            extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                            level=logging.INFO,
+                        )
                         retrieved_texts = []
 
                         for doc in search_results:
@@ -17581,9 +17662,21 @@ def register_route_backend_chats(bp):
                     else 'local'
                 )
 
+                # TEMP DIAGNOSTIC (remove before commit): bound everything
+                # between search finishing and the agent actually being
+                # invoked (history prep, mixed-source/tabular work, etc.).
+                log_event(
+                    "[CHAT_TIMING] pre_agent_invoke",
+                    extra={"elapsed_ms": round((time.time() - request_start_time) * 1000, 1)},
+                    level=logging.INFO,
+                )
                 try:
                     if use_agent_streaming and selected_agent:
                         delegation_budget = DelegationBudget()
+                        # TEMP DIAGNOSTIC (remove before commit): isolate
+                        # prepare_agent_execution's own cost from the actual
+                        # model/tool-call work that follows it.
+                        _prepare_agent_execution_start = time.time()
                         selected_agent = prepare_agent_execution(
                             selected_agent, request_agent_info,
                             user_id=user_id, settings=settings, conversation_id=conversation_id,
@@ -17608,6 +17701,11 @@ def register_route_backend_chats(bp):
                             # ran, kept with a question it asks (from 1.0.194; in run 23 a CSV
                             # export queued before a question was lost to the reply after it).
                             turn_outputs=generated_analysis_artifacts_list + generated_tabular_outputs_list,
+                        )
+                        log_event(
+                            "[CHAT_TIMING] prepare_agent_execution_duration",
+                            extra={"duration_ms": round((time.time() - _prepare_agent_execution_start) * 1000, 1)},
+                            level=logging.INFO,
                         )
                         # Stream from agent using invoke_stream
                         yield emit_thought('agent_tool_call', f"Sending to agent '{agent_display_name_used or agent_name_used}'")
@@ -17856,6 +17954,14 @@ def register_route_backend_chats(bp):
                         # Emit responded thought with total duration from user message
                         agent_stream_total_duration_s = round(time.time() - request_start_time, 1)
                         yield emit_thought('generation', f"'{actual_model_used}' responded ({agent_stream_total_duration_s}s from initial message)")
+                        # TEMP DIAGNOSTIC (remove before commit): same moment as the
+                        # "responded" thought above, logged as a CHAT_TIMING line so
+                        # it's easy to grep alongside the other checkpoints.
+                        log_event(
+                            "[CHAT_TIMING] post_agent_invoke",
+                            extra={"elapsed_ms": round(agent_stream_total_duration_s * 1000, 1)},
+                            level=logging.INFO,
+                        )
 
                         # Deregister callback (agent completed successfully)
                         plugin_logger_cb.deregister_callbacks(callback_key)

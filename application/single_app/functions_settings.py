@@ -250,6 +250,7 @@ __all__ = [
 
 
 USER_SETTINGS_REQUEST_CACHE_ATTR = "simplechat_user_settings_request_cache"
+APP_SETTINGS_REQUEST_CACHE_ATTR = "simplechat_app_settings_request_cache"
 _settings_store_init_lock = threading.Lock()
 FONT_SIZE_PREFERENCES = ("xs", "s", "m", "l", "xl")
 DEFAULT_FONT_SIZE_PREFERENCE = "m"
@@ -730,6 +731,56 @@ def _delete_request_cached_user_settings(user_id):
     cache = _get_user_settings_request_cache()
     if cache is not None:
         cache.pop(user_id, None)
+
+
+def _get_app_settings_request_cache():
+    if not has_request_context():
+        # TEMP DIAGNOSTIC (remove before commit): confirm whether the live
+        # chat pipeline ever calls get_settings() from a thread with no
+        # Flask request context, which would make this cache a silent no-op.
+        log_event(
+            "[SETTINGS_CACHE_DIAG] no request context",
+            extra={"thread": threading.current_thread().name},
+            level=logging.WARNING,
+        )
+        return None
+
+    cache = getattr(g, APP_SETTINGS_REQUEST_CACHE_ATTR, None)
+    if cache is None:
+        cache = {}
+        setattr(g, APP_SETTINGS_REQUEST_CACHE_ATTR, cache)
+        # TEMP DIAGNOSTIC (remove before commit): a fresh cache object means
+        # either this is the first call in a genuinely new request, or a
+        # new/different g was created (e.g. a copied request context on a
+        # new thread) for what the caller thinks is the same logical turn.
+        log_event(
+            "[SETTINGS_CACHE_DIAG] new cache created",
+            extra={
+                "thread": threading.current_thread().name,
+                "g_id": id(g._get_current_object()) if hasattr(g, "_get_current_object") else id(g),
+            },
+            level=logging.WARNING,
+        )
+    return cache
+
+
+def _get_request_cached_app_settings():
+    cache = _get_app_settings_request_cache()
+    if cache is None or 'settings' not in cache:
+        return None
+    return _clone_user_settings_doc(cache['settings'])
+
+
+def _set_request_cached_app_settings(doc):
+    cache = _get_app_settings_request_cache()
+    if cache is not None:
+        cache['settings'] = _clone_user_settings_doc(doc)
+
+
+def _delete_request_cached_app_settings():
+    cache = _get_app_settings_request_cache()
+    if cache is not None:
+        cache.pop('settings', None)
 
 
 def _extract_user_ui_settings(doc):
@@ -1689,6 +1740,10 @@ def save_model_catalog_change(payload, *, profile_id=None):
         expected_etag=etag,
     )
     log_event("[MODELS] Model catalog change saved.", extra={"profile_id": profile_id or "new"})
+    # This writes the settings document directly, bypassing update_settings(); a
+    # get_settings() call earlier in this same request must not keep serving the
+    # pre-write snapshot for the rest of it.
+    _delete_request_cached_app_settings()
     return saved
 
 
@@ -2686,6 +2741,51 @@ def get_settings(use_cosmos=False, include_source=False):
         'default_retention_document_public': 'none',
     }
 
+    # Request-scoped only -- never a long-lived, process-wide cache. App settings
+    # must come from Redis or Cosmos so every worker sees an admin's change on its
+    # very next request (see the warning at the top of app_settings_cache.py); a
+    # cache that outlived a single request could let a worker keep serving a
+    # stale security-relevant setting after an admin changed it.
+    #
+    # Within a single request, though, dozens of call sites each call
+    # get_settings() independently -- real traffic showed 300+ calls, each a full
+    # Cosmos round trip, in one chat turn. This dedupes exactly that, the same way
+    # _get_request_cached_user_settings() already does for per-user settings: a
+    # plain no-argument call is cached on Flask's `g` for the rest of the current
+    # request only, and `g` is reset by Flask before the next request starts, so
+    # no staleness is introduced across requests or workers. A caller that passes
+    # `use_cosmos=True` (an explicit authoritative/bypass read, e.g. to check for
+    # a concurrent admin change) or `include_source=True` is never served from or
+    # written to this cache.
+    cacheable = not use_cosmos and not include_source
+    if cacheable:
+        cached_settings = _get_request_cached_app_settings()
+        # TEMP DIAGNOSTIC (remove before commit): log every cacheable call's
+        # hit/miss outcome, tagged by g identity and thread, to see whether
+        # repeat calls within what should be one logical turn are landing on
+        # the same g (and being served from cache) or not.
+        log_event(
+            "[SETTINGS_CACHE_DIAG] cacheable call",
+            extra={
+                "thread": threading.current_thread().name,
+                "g_id": id(g._get_current_object()) if hasattr(g, "_get_current_object") else id(g),
+                "outcome": "hit" if cached_settings is not None else "miss",
+            },
+            level=logging.WARNING,
+        )
+        if cached_settings is not None:
+            return cached_settings
+    else:
+        log_event(
+            "[SETTINGS_CACHE_DIAG] bypass call",
+            extra={
+                "thread": threading.current_thread().name,
+                "use_cosmos": use_cosmos,
+                "include_source": include_source,
+            },
+            level=logging.WARNING,
+        )
+
     def _format_result(settings_payload, source):
         if isinstance(settings_payload, dict):
             settings_payload = _apply_tabular_parity_env_kill_switch(settings_payload)
@@ -2787,7 +2887,10 @@ def get_settings(use_cosmos=False, include_source=False):
                     extra={"settings_source": settings_source},
                     level=logging.INFO,
                 )
-        return _format_result(attach_public_workspace_label_context(merged), settings_source)
+        result = _format_result(attach_public_workspace_label_context(merged), settings_source)
+        if cacheable and isinstance(result, dict):
+            _set_request_cached_app_settings(result)
+        return result
 
     except Exception as e:
         log_event(
@@ -3113,6 +3216,10 @@ def update_settings(new_settings, *, expected_etag=None):
             "[ASC] App settings updated and published successfully.",
             level=logging.INFO
         )
+        # A later get_settings() call in this same request (e.g. the route
+        # returning the saved settings) must see this write, not the
+        # request-scoped snapshot an earlier call may have cached.
+        _delete_request_cached_app_settings()
         return True
     except ScreeningError as error:
         log_event(

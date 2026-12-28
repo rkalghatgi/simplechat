@@ -128,6 +128,10 @@ def _settings_writer(storage):
         "EMBEDDING_SELECTION_KEY": "embedding_model_selection",
         "log_event": lambda *_args, **_kwargs: None,
         "platform_hook": platform_hook,
+        # update_settings() clears the request-scoped settings cache after a
+        # successful write (see functions_settings.py); a no-op here is fine,
+        # this harness doesn't exercise that cache.
+        "_delete_request_cached_app_settings": lambda: None,
     }
     for name in (
         "normalize_group_workflow_assignment_settings",

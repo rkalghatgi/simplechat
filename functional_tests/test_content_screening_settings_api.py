@@ -126,6 +126,10 @@ def settings_functions(**overrides):
         "get_public_workspace_label_context": lambda _settings: {},
         "sanitize_model_endpoints_for_frontend": lambda _endpoints: [],
         "is_tabular_processing_enabled": lambda value: value.get("enable_enhanced_citations", False),
+        # update_settings() clears the request-scoped settings cache after a
+        # successful write (see functions_settings.py); a no-op here is fine,
+        # this harness doesn't exercise that cache.
+        "_delete_request_cached_app_settings": lambda: None,
     }
     for name in (
         "normalize_group_workflow_assignment_settings", "normalize_agents_page_promoted_popular_settings",
